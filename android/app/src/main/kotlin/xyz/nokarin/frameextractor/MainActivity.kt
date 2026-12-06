@@ -58,6 +58,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "saveFramesToPictures" -> {
+                        val sourceDir = call.argument<String>("sourceDir")
+                        val subfolder = call.argument<String>("subfolder") ?: "ExtractedFrames"
+                        if (sourceDir == null) {
+                            result.error("INVALID_ARGS", "sourceDir required", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val count = MediaStoreHelper.saveFramesToPictures(
+                                this, sourceDir, subfolder
+                            )
+                            result.success(count)
+                        } catch (e: Exception) {
+                            result.error("SAVE_ERROR", e.message, null)
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
