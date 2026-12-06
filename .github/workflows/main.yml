@@ -30,6 +30,12 @@ jobs:
       - name: Build the Android APK
         run: flutter build apk --release
 
+      - name: Sign the APK for Android
+        run: |
+          keytool -genkey -v -keystore release.keystore -alias frameextractor -keyalg RSA -keysize 2048 -validity 10000 -storepass android123 -keypass android123 -dname "CN=FrameExtractor, OU=App, O=User, L=City, S=State, C=US"
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          "$APKSIGNER" sign --ks release.keystore --ks-pass pass:android123 --key-pass pass:android123 --ks-key-alias frameextractor build/app/outputs/flutter-apk/app-release.apk
+
       - name: Save the finished APK
         uses: actions/upload-artifact@v4
         with:
