@@ -79,7 +79,7 @@ class ExtractionBloc extends Bloc<ExtractionEvent, ExtractionState> {
     final userOutputUri = event.params.outputDirectory;
 
     if (success) {
-      if (Platform.isAndroid && AndroidPathHelper.isSafUri(userOutputUri)) {
+      if (Platform.isAndroid) {
         await _copyFramesToUserDir(
           emit: emit,
           tempDir: ffmpegOutputDir,
@@ -300,12 +300,38 @@ class ExtractionBloc extends Bloc<ExtractionEvent, ExtractionState> {
         return;
       }
 
-      final frameCount = _countFramesIn(ffmpegOutputDir, params.format);
+      int frameCount;
+      if (Platform.isAndroid) {
+        final userUri = jobParams.outputDirectory;
+        if (AndroidPathHelper.isSafUri(userUri)) {
+          frameCount = await AndroidPathHelper.copyFramesToUri(
+            tempOutputDir: ffmpegOutputDir,
+            targetUri: userUri,
+          );
+          lastOutputDir = userUri;
+        } else {
+          final subfolder = _extractPicturesSubfolder(userUri);
+          frameCount = await AndroidPathHelper.saveFramesToPictures(
+            tempOutputDir: ffmpegOutputDir,
+            subfolder: subfolder,
+          );
+          lastOutputDir = '/storage/emulated/0/Pictures/$subfolder';
+        }
+        if (frameCount < 0) {
+          frameCount = _countFramesIn(ffmpegOutputDir, params.format);
+          lastOutputDir = ffmpegOutputDir;
+        } else {
+          await _cleanupTempImages(ffmpegOutputDir);
+        }
+      } else {
+        frameCount = _countFramesIn(ffmpegOutputDir, params.format);
+        lastOutputDir = ffmpegOutputDir;
+      }
+
       totalFrames += frameCount;
-      lastOutputDir = ffmpegOutputDir;
 
       await _saveHistoryRecord(
-        params: params,
+        params: params.copyWith(outputDirectory: lastOutputDir),
         started: started,
         frameCount: frameCount,
       );
@@ -319,6 +345,41 @@ class ExtractionBloc extends Bloc<ExtractionEvent, ExtractionState> {
         frameCount: totalFrames,
       ),
     );
+  }
+
+  String _extractPicturesSubfolder(String targetPath) {
+    final clean = targetPath.trim();
+    if (clean.isEmpty || clean.contains('/Android/data/')) {
+      return 'ExtractedFrames';
+    }
+    const marker = '/Pictures/';
+    final idx = clean.indexOf(marker);
+    if (idx != -1) {
+      final sub = clean.substring(idx + marker.length).trim();
+      if (sub.isNotEmpty) return sub;
+    }
+    final parts = clean.split('/').where((s) => s.isNotEmpty).toList();
+    if (parts.isNotEmpty) {
+      final last = parts.last;
+      if (last != '0' && last != 'Pictures' && last != 'files') {
+        return last;
+      }
+    }
+    return 'ExtractedFrames';
+  }
+
+  Future<void> _cleanupTempImages(String tempDir) async {
+    try {
+      final files = Directory(tempDir).listSync().whereType<File>().where((f) {
+        final ext = f.path.split('.').last.toLowerCase();
+        return ['jpg', 'jpeg', 'png', 'webp', 'bmp'].contains(ext);
+      });
+      for (final f in files) {
+        try {
+          await f.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   Future<void> _copyFramesToUserDir({
@@ -341,18 +402,18 @@ class ExtractionBloc extends Bloc<ExtractionEvent, ExtractionState> {
       return;
     }
 
-    if (AndroidPathHelper.isSafUri(targetUri)) {
-      if (isClosed) return;
-      emit(
-        ExtractionInProgress(
-          ExtractionProgress(
-            message: 'Copying $frameCount frames…',
-            percentage: 99,
-          ),
-          phase: 'copying',
+    if (isClosed) return;
+    emit(
+      ExtractionInProgress(
+        ExtractionProgress(
+          message: 'Saving $frameCount frames to Gallery…',
+          percentage: 99,
         ),
-      );
+        phase: 'copying',
+      ),
+    );
 
+    if (AndroidPathHelper.isSafUri(targetUri)) {
       if (isClosed) return;
       final copied = await AndroidPathHelper.copyFramesToUri(
         tempOutputDir: tempDir,
@@ -361,90 +422,65 @@ class ExtractionBloc extends Bloc<ExtractionEvent, ExtractionState> {
 
       if (isClosed) return;
 
-      for (final f in allFiles) {
-        try {
-          await f.delete();
-        } catch (_) {}
-      }
-
       if (copied > 0) {
+        await _cleanupTempImages(tempDir);
         await _saveHistoryRecord(
-          params: params,
+          params: params.copyWith(outputDirectory: targetUri),
           started: started,
           frameCount: copied,
         );
         emit(
           ExtractionSuccess(
-            'Done! $copied frames copied to your chosen folder.',
+            'Done! $copied frames saved to your chosen folder.',
             outputDirectory: targetUri,
             frameCount: copied,
           ),
         );
-      } else {
-        _log('[WARN] SAF copy failed. Frames kept in app dir.');
-        await _saveHistoryRecord(
-          params: params,
-          started: started,
-          frameCount: frameCount,
-        );
-        emit(
-          ExtractionSuccess(
-            'Done! $frameCount frames in:\nAndroid/data/xyz.nokarin.frameextractor/files/',
-            outputDirectory: tempDir,
-            frameCount: frameCount,
-          ),
-        );
+        return;
       }
+      _log('[WARN] SAF copy failed. Falling back to Pictures/ExtractedFrames.');
+    }
+
+    final subfolder = _extractPicturesSubfolder(targetUri);
+    final saved = await AndroidPathHelper.saveFramesToPictures(
+      tempOutputDir: tempDir,
+      subfolder: subfolder,
+    );
+
+    if (isClosed) return;
+
+    if (saved > 0) {
+      await _cleanupTempImages(tempDir);
+      final publicPath = '/storage/emulated/0/Pictures/$subfolder';
+      _log('[Gallery] $saved frames → $publicPath');
+      await _saveHistoryRecord(
+        params: params.copyWith(outputDirectory: publicPath),
+        started: started,
+        frameCount: saved,
+      );
+      emit(
+        ExtractionSuccess(
+          'Done! $saved frames saved to Pictures/$subfolder',
+          outputDirectory: publicPath,
+          frameCount: saved,
+        ),
+      );
       return;
     }
 
-    try {
-      if (isClosed) return;
-      final destDir = Directory(targetUri);
-      await destDir.create(recursive: true);
-      var copied = 0;
-      for (final f in allFiles) {
-        if (isClosed) return;
-        final dest = File('${destDir.path}/${f.uri.pathSegments.last}');
-        await f.copy(dest.path);
-        copied++;
-      }
-      for (final f in allFiles) {
-        try {
-          await f.delete();
-        } catch (_) {}
-      }
-      _log('[Copy] $copied frames → $targetUri');
-      await _saveHistoryRecord(
-        params: params,
-        started: started,
-        frameCount: copied,
-      );
-      emit(
-        ExtractionSuccess(
-          'Done! $copied frames saved.',
-          outputDirectory: targetUri,
-          frameCount: copied,
-        ),
-      );
-    } catch (e) {
-      _log('[INFO] Cannot write to $targetUri: $e');
-      await _saveHistoryRecord(
-        params: params,
-        started: started,
+    _log('[WARN] Gallery save failed. Frames kept in app dir.');
+    await _saveHistoryRecord(
+      params: params,
+      started: started,
+      frameCount: frameCount,
+    );
+    emit(
+      ExtractionSuccess(
+        'Done! $frameCount frames saved in app folder.',
+        outputDirectory: tempDir,
         frameCount: frameCount,
-      );
-      emit(
-        ExtractionSuccess(
-          'Done! $frameCount frames saved to:\n'
-          'Android/data/xyz.nokarin.frameextractor/files/\n\n'
-          'Access via Files app → Internal Storage → Android → data '
-          '→ xyz.nokarin.frameextractor → files',
-          outputDirectory: tempDir,
-          frameCount: frameCount,
-        ),
-      );
-    }
+      ),
+    );
   }
 
   // Cancel
