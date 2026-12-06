@@ -80,5 +80,21 @@ class AndroidPathHelper {
     }
   }
 
+  static Future<int> saveFramesToPictures({
+    required String tempOutputDir,
+    String subfolder = 'ExtractedFrames',
+  }) async {
+    if (!Platform.isAndroid) return -1;
+    try {
+      final count = await _channel.invokeMethod<int>('saveFramesToPictures', {
+        'sourceDir': tempOutputDir,
+        'subfolder': subfolder,
+      });
+      return count ?? -1;
+    } catch (e) {
+      return -1;
+    }
+  }
+
   static bool isSafUri(String path) => path.startsWith('content://');
 }
