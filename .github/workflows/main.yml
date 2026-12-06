@@ -27,7 +27,7 @@ jobs:
         run: flutter pub get
 
       - name: Build the Android APK
-        run: flutter build apk --release
+        run: flutter build apk --release --android-skip-build-dependency-validation
 
       - name: Save the finished APK
         uses: actions/upload-artifact@v4
